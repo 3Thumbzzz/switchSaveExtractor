@@ -5,3 +5,5 @@ publish/
 .vs/
 TestResults/
 *.keys
+build/
+dist/
