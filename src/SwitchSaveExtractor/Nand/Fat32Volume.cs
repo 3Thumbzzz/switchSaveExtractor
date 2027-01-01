@@ -34,6 +34,26 @@ public sealed class Fat32Volume
 
     public int ClusterSize { get; }
 
+    /// <summary>
+    /// Cheap check that a sector is a plausible FAT32 boot sector. Used to test BIS keys:
+    /// decrypting with the wrong key gives random bytes, which fail this check.
+    /// </summary>
+    public static bool LooksLikeFat32(ReadOnlySpan<byte> bs)
+    {
+        if (bs.Length < 512 || bs[510] != 0x55 || bs[511] != 0xAA) return false;
+        int bytesPerSector = BinaryPrimitives.ReadUInt16LittleEndian(bs[0x0B..]);
+        int sectorsPerCluster = bs[0x0D];
+        int reserved = BinaryPrimitives.ReadUInt16LittleEndian(bs[0x0E..]);
+        int numFats = bs[0x10];
+        int rootEntries = BinaryPrimitives.ReadUInt16LittleEndian(bs[0x11..]);
+        uint fatSize16 = BinaryPrimitives.ReadUInt16LittleEndian(bs[0x16..]);
+        uint fatSize32 = BinaryPrimitives.ReadUInt32LittleEndian(bs[0x24..]);
+        return bytesPerSector is 512 or 1024 or 2048 or 4096 &&
+               sectorsPerCluster != 0 && (sectorsPerCluster & (sectorsPerCluster - 1)) == 0 &&
+               numFats != 0 && reserved != 0 && rootEntries == 0 &&
+               fatSize16 == 0 && fatSize32 != 0;
+    }
+
     public Fat32Volume(Stream stream)
     {
         _stream = stream;

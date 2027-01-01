@@ -8,7 +8,7 @@ A Windows app that reads the **emuMMC** on a custom-firmware Switch SD card and 
 
 ## What you need
 
-- Your console's **`prod.keys`**, dumped with Lockpick_RCM. The app looks for it in `SD:\switch\prod.keys`, next to the exe, and in `%USERPROFILE%\.switch\prod.keys`.
+- Your console's **`prod.keys`**, dumped with Lockpick_RCM. The app searches the SD card for every keys file (`SD:\switch\prod.keys` first) and tests each one against the emuMMC, then picks the one that matches. To use a keys file stored somewhere else, pick it with *Browse…*.
 - For **partition-based** emuMMC: administrator rights (raw disk access). The app offers to restart elevated when it needs them.
 
 ## Usage
@@ -37,6 +37,19 @@ Folder names follow JKSV's own rules (`sanitize_string_for_path`):
 Device, BCAT and Cache saves go under `Device`, `BCAT` and `Cache`, matching JKSV.
 
 **Name language:** JKSV names folders using the console's language. If your Switch isn't set to American English, choose its language before extracting so the folder names match.
+
+## Broken console or no keys
+
+The saves are encrypted with BIS keys that are **unique to the console** the SD card came from. They are not stored in the emuMMC, and keys from another console or an emulator won't work. This applies to file-based and partition-based emuMMC alike. If no keys file matches, the app explains your options and lists any backups already on the card.
+
+1. **Find an old `prod.keys`.** If Lockpick_RCM was ever run on that Switch, the file may still exist. The app checks the whole SD card automatically. For copies on a PC, cloud storage or old SD cards, use *Browse…*.
+2. **Get the keys from the broken console, if its SoC still boots** (for example with a dead screen, battery or USB port):
+   - Unpatched Erista: enter RCM with a jig and inject Lockpick_RCM.
+   - Modchipped console: rename `Lockpick_RCM.bin` to `payload.bin` on the SD card.
+   - Dead screen: Lockpick's first menu item (SysNAND) can be picked blind with the power button. It writes `SD:\switch\prod.keys`. sysMMC and emuMMC share the same BIS keys.
+3. **Use existing backups.** JKSV (`SD:\JKSV`) and Checkpoint (`SD:\switch\Checkpoint\saves`) backups are already decrypted and need no keys. Nintendo Switch Online cloud saves are another option.
+
+If the SoC or board is dead, the keys are gone unless the board can be repaired.
 
 ## Restoring with JKSV
 

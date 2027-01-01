@@ -222,14 +222,16 @@ public class EmuNandTests
     {
         var keys = new KeySet();
         Enumerable.Repeat((byte)0x55, 32).ToArray().CopyTo(MemoryMarshal.AsBytes(keys.BisKeys.Slice(2, 1)));
-        var ex = Assert.Throws<InvalidDataException>(() => new EmuNand(new MemoryStream(Fixtures.BuildGpp(), false), keys));
+        var ex = Assert.Throws<BisKeyException>(() => new EmuNand(new MemoryStream(Fixtures.BuildGpp(), false), keys));
+        Assert.False(ex.Missing);
         Assert.Contains("different console", ex.Message);
     }
 
     [Fact]
     public void Missing_key_gives_clear_error()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => new EmuNand(new MemoryStream(Fixtures.BuildGpp(), false), new KeySet()));
+        var ex = Assert.Throws<BisKeyException>(() => new EmuNand(new MemoryStream(Fixtures.BuildGpp(), false), new KeySet()));
+        Assert.True(ex.Missing);
         Assert.Contains("bis_key_02", ex.Message);
     }
 

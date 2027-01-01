@@ -53,6 +53,7 @@ public sealed class MainForm : Form
     private int _sortColumn;
     private bool _sortDescending;
     private readonly string? _initialDrive;
+    private int _keyCheckToken;
 
     public MainForm(string? initialDrive, string? initialKeys, string? initialOut)
     {
@@ -83,7 +84,8 @@ public sealed class MainForm : Form
         _refreshButton.Click += (_, _) => RefreshDrives();
         _imageButton.Click += (_, _) => PickImage();
         _driveBox.SelectedIndexChanged += (_, _) => OnDriveChanged();
-        _keysButton.Click += (_, _) => PickKeys();
+        _emuBox.SelectedIndexChanged += async (_, _) => await CheckKeysAsync(onlyCurrent: false);
+        _keysButton.Click += async (_, _) => await PickKeysAsync();
         _scanButton.Click += async (_, _) => await ScanAsync();
         _systemCheck.CheckedChanged += (_, _) => FillList();
         _langBox.SelectedIndexChanged += (_, _) => { ApplyNames(); FillList(); };
@@ -98,7 +100,7 @@ public sealed class MainForm : Form
 
         RefreshDrives();
         UpdateButtons();
-        Log("Select your SD card, check the keys file and click \"Scan saves\".");
+        Log("Select your SD card and click \"Scan saves\". Keys files on the SD card are found and checked automatically.");
     }
 
     private void BuildLayout()
@@ -208,10 +210,6 @@ public sealed class MainForm : Form
         {
             Log($"{d.Root}: {ex.Message}");
         }
-
-        string? keys = KeyLoader.FindKeys(d.Root);
-        if (keys != null && (string.IsNullOrWhiteSpace(_keysBox.Text) || !File.Exists(_keysBox.Text)))
-            _keysBox.Text = keys;
         UpdateButtons();
     }
 
@@ -222,15 +220,108 @@ public sealed class MainForm : Form
         var src = EmummcLocator.FromImage(dlg.FileName);
         _emuBox.Items.Insert(0, src);
         _emuBox.SelectedIndex = 0;
-        if (string.IsNullOrWhiteSpace(_keysBox.Text)) _keysBox.Text = KeyLoader.FindKeys(null) ?? "";
         UpdateButtons();
     }
 
-    private void PickKeys()
+    private async Task PickKeysAsync()
     {
         using var dlg = new OpenFileDialog { Title = "Select prod.keys", Filter = "Keys|*.keys;*.txt;*.*" };
         if (File.Exists(_keysBox.Text)) dlg.InitialDirectory = Path.GetDirectoryName(_keysBox.Text);
-        if (dlg.ShowDialog(this) == DialogResult.OK) _keysBox.Text = dlg.FileName;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _keysBox.Text = dlg.FileName;
+        await CheckKeysAsync(onlyCurrent: true);
+    }
+
+    /// <summary>
+    /// Tests keys files against the selected emuMMC and fills in the one that matches.
+    /// Checks the current keys box first, then (unless <paramref name="onlyCurrent"/>) every keys file on the SD card.
+    /// </summary>
+    private async Task CheckKeysAsync(bool onlyCurrent)
+    {
+        if (_emuBox.SelectedItem is not EmummcSource src) return;
+        int token = ++_keyCheckToken;
+
+        var candidates = new List<string>();
+        string current = _keysBox.Text.Trim();
+        if (File.Exists(current)) candidates.Add(current);
+        if (!onlyCurrent && src.DriveRoot != null)
+        {
+            var onSd = await Task.Run(() => KeyLoader.CandidatePaths(src.DriveRoot));
+            if (token != _keyCheckToken) return;
+            candidates.AddRange(onSd.Where(p => !candidates.Contains(p, StringComparer.OrdinalIgnoreCase)));
+        }
+
+        if (candidates.Count == 0)
+        {
+            if (src.DriveRoot != null)
+                Log("No keys file found on the SD card. Use Browse… to pick this console's prod.keys, or click \"Scan saves\" for help.");
+            return;
+        }
+
+        List<KeyCheck> results;
+        try
+        {
+            results = await Task.Run(() =>
+            {
+                using Stream gpp = EmummcLocator.OpenGpp(src);
+                return KeyLoader.CheckAll(gpp, candidates);
+            });
+        }
+        catch (Exception ex)
+        {
+            // e.g. partition-based emuMMC without admin rights: can't verify, just take the most likely file.
+            if (token != _keyCheckToken) return;
+            if (!File.Exists(current)) _keysBox.Text = candidates[0];
+            Log($"Found {candidates.Count} keys file(s); they can't be checked yet ({ex.Message}). They will be checked when scanning.");
+            return;
+        }
+        if (token != _keyCheckToken) return;
+
+        var match = results.FirstOrDefault(r => r.Status == KeyStatus.Match);
+        if (match != null)
+        {
+            _keysBox.Text = match.Path;
+            Log($"✔ Keys match this console: {match.Path}");
+            return;
+        }
+
+        Log(results.Count == 1
+            ? "✖ The keys file doesn't match this emuMMC:"
+            : $"✖ None of the {results.Count} keys files match this emuMMC:");
+        foreach (var r in results) Log($"    {r.Path}: {r.StatusText}");
+        Log("  Click \"Scan saves\" for ways to get the right keys.");
+    }
+
+    private void ShowNoKeysHelp(EmummcSource src, string problem)
+    {
+        var msg = new System.Text.StringBuilder();
+        msg.AppendLine(problem);
+        msg.AppendLine();
+        msg.AppendLine("Saves in an emuMMC are encrypted with keys that are unique to the Switch it came from. " +
+                       "The emuMMC doesn't contain them, and keys from another console or an emulator won't work.");
+        msg.AppendLine();
+        msg.AppendLine("Ways to get this console's keys:");
+        msg.AppendLine("• Look for an old prod.keys from Lockpick_RCM (PC, cloud storage, old SD cards) and pick it with Browse….");
+        msg.AppendLine("• If the Switch still powers on (even with a broken screen, battery or USB port), run Lockpick_RCM through RCM, " +
+                       "or rename it to payload.bin on a modchipped console. It saves SD:\\switch\\prod.keys.");
+        msg.AppendLine("• If the board is dead, the keys are gone unless it can be repaired.");
+        msg.AppendLine();
+
+        var backups = src.DriveRoot != null ? ExistingBackups.Find(src.DriveRoot) : [];
+        if (backups.Count > 0)
+        {
+            msg.AppendLine("Backups already on this SD card (no keys needed, restore them with the same app):");
+            foreach (var b in backups) msg.AppendLine($"• {b.Tool}: {b.Games} game(s) in {b.Path}");
+        }
+        else if (src.DriveRoot != null)
+        {
+            msg.AppendLine("No JKSV or Checkpoint backups were found on this SD card.");
+        }
+        msg.Append("Nintendo Switch Online cloud saves are another option if the console had a subscription.");
+
+        Log(problem);
+        foreach (var b in backups) Log($"  Existing {b.Tool} backups: {b.Games} game(s) in {b.Path}");
+        MessageBox.Show(this, msg.ToString(), "Keys needed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void PickOutput()
@@ -252,10 +343,13 @@ public sealed class MainForm : Form
         string keysPath = _keysBox.Text.Trim();
         if (!File.Exists(keysPath))
         {
-            MessageBox.Show(this, "Select your console's prod.keys (dumped with Lockpick_RCM).", Text);
+            ShowNoKeysHelp(src, src.DriveRoot != null
+                ? "No keys file (prod.keys) was found on the SD card."
+                : "Select this console's prod.keys with Browse….");
             return;
         }
 
+        _keyCheckToken++; // don't let a background key check change the keys box mid-scan
         SetBusy(true);
         _nand?.Dispose();
         _nand = null;
@@ -299,6 +393,13 @@ public sealed class MainForm : Form
         {
             Log(ex.Message);
             OfferElevation(src);
+        }
+        catch (BisKeyException ex)
+        {
+            Log("ERROR: " + ex.Message);
+            ShowNoKeysHelp(src, ex.Missing
+                ? $"{Path.GetFileName(keysPath)} has no bis_key_02, so it can't decrypt the emuMMC."
+                : $"{keysPath} is from a different console than this emuMMC.");
         }
         catch (Exception ex)
         {
